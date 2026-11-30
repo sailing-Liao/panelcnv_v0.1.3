@@ -1,0 +1,4 @@
+# 配对表格式示例（tab 分隔，无表头）
+# pair_id	<肿瘤 BAM>	<正常 BAM>
+P001	/data/bam/P001_tumor.bam	/data/bam/P001_normal.bam
+P002	/data/bam/P002_tumor.bam	/data/bam/P002_normal.bam

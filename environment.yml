@@ -1,0 +1,24 @@
+# ============================================================================
+# conda 环境（推荐）
+#   创建：conda env create -f environment.yml
+#   激活：conda activate gc_cnv
+#
+# 这套版本是 v0.1 实际验证过的组合（27 对 WES + 13 对 panel 均跑通）。
+# 若用其它版本，请先跑 tests/ 里的最小自检。
+# ============================================================================
+name: gc_cnv
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - numpy=2.4.*
+  - scipy=1.17.*
+  - pandas=3.1.*
+  - pyyaml=6.0.*
+  # 命令行工具（A 模块与 BAF 提取）
+  - bedtools=2.31.*
+  - samtools=1.24.*
+  - pip
+  - pip:
+      - pytest>=7.0

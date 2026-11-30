@@ -1,0 +1,80 @@
+# ============================================================================
+# GC panel CNV 分析流程 · 参数配置
+# ============================================================================
+# 所有路径均相对于本仓库根目录（code_261130/）。
+# 输入数据用 --data-root 指向外部目录，不要把数据放进仓库。
+# ============================================================================
+
+# ---------- 输入输出 ----------
+io:
+  # 配对表：每行一个 T/N 对，tab 分隔，无表头
+  #   <pair_id>  <tumor.bam>  <normal.bam>
+  pairs_file: "examples/pairs.tsv"
+
+  # 输出目录（每个 pair 一个子目录）
+  out_dir: "outputs"
+
+  # panel BED：4 列无表头  <chr> <start> <end> <gene>
+  # 注意染色体命名必须与 BAM 一致（chr1 或 NC_000001.11）
+  panel_bed: "resources/panel520.chr.bed"
+
+  # 每基因捕获区间 GC（列名：gene, gc_capture_hg38）
+  gene_gc: "resources/gene_gc_capture_hg38.csv"
+
+  # 不稳定基因黑名单（列名：gene, UNSTABLE, sd_excess）
+  unstable_genes: "resources/unstable_genes_v2.csv"
+
+  # TCGA-STAD 先验（每基因偏离 CN2 的分布；行=基因，列=样本）
+  stad_prior: "resources/stad_C.tsv"
+
+  # 可选：FACETS snp-pileup 文件目录，用于 BAF（若提供则跑 C 模块）
+  # 命名约定：<pileup_dir>/<pair_id>.snp_pileup.gz
+  pileup_dir: null
+
+# ---------- A 模块：归一化 ----------
+A_normalize:
+  min_count: 200            # 肿瘤或正常任一边 reads < 此值 → low_count
+  gc_lo: 0.30               # 极端 GC 下限
+  gc_hi: 0.68               # 极端 GC 上限
+  gc_bins: 12               # GC 校正的分箱数
+
+# ---------- B 模块：初筛 ----------
+B_screen:
+  sigma_floor: 0.098        # 单病人噪声底（分箱 GC 拟合后标定）
+  q_threshold: 0.05         # 后验错误率阈值
+  z_floor: 3.0              # 最小 z 值
+  reliable_sd: 0.15         # sigma 超过它 → reliability = loose
+  mute_3sigma: 0.45         # 3σ 超过它 → 不可判读
+
+# ---------- C 模块：纯度 ----------
+C_purity:
+  baf_min_depth: 20         # 正常/肿瘤最小深度
+  baf_lo: 0.35              # 正常 BAF 杂合区间
+  baf_hi: 0.65
+  rho_grid: [0.05, 0.85, 0.01]   # 剖面似然网格 [下限, 上限, 步长]
+  rho_ci_dlogl: 2.0         # 剖面似然区间阈值（ΔlogL < 2）
+
+# ---------- D 模块：拷贝数 ----------
+D_cn:
+  cn_states: [0, 1, 2, 3, 4, 5, 6]
+  hmm_L0: 5000000           # 基因间距离尺度（bp）
+  transition_max: 0.5       # 转移概率上限
+  em_maxiter: 10
+
+  # 如果 C 没跑（或没提供 pileup），用这个 ρ 网格
+  fallback_rho_grid: [0.30, 0.40, 0.50, 0.60, 0.70]
+
+  # 先验模式：
+  #   none → 平坦先验（无先验）
+  #   stad → TCGA-STAD 每基因先验
+  prior_modes: ["none", "stad"]
+
+  # 先验权重（>1 更强，<1 更弱；1.0 = 原样）
+  prior_weights:
+    none: 1.0
+    stad: 1.0
+
+  # 参考基线参数 C_med（中位基因的 CN）
+  #   2.0 = 假设中位基因是二倍体（默认，等价于旧版 mu = log2(1+ρ(C-2)/2)）
+  #   改这个值只改变整条刻度，不改变相对模式；见 README 的"可识别性"一节
+  c_med: 2.0
