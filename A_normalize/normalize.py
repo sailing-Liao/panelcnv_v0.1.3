@@ -95,9 +95,17 @@ def main():
         r_pair_norm = np.log2((nrm[t].values + 1e-9) / (nrm[n].values + 1e-9))
         tot_ratio = float(np.log2((tot[t] + 1e-9) / (tot[n] + 1e-9)))
 
+        # 先算"数据质量"flag（与 r 无关），再用它决定 GC 拟合用哪些基因
+        flag = np.full(len(cnt), 'ok', dtype=object)
+        flag[(cnt[t].values < a.min_count) | (cnt[n].values < a.min_count)] = 'low_count'
+        flag[~np.isfinite(gcv)] = 'no_gc'
+        flag[np.isfinite(gcv) & ((gcv < a.gc_lo) | (gcv > a.gc_hi))] = 'extreme_gc'
+        is_unstable = cnt.gene.isin(blacklist).values
+
         r = r_pair_norm.copy()
         r = r - np.median(r)
-        fitmask = np.isfinite(gcv) & ~cnt.gene.isin(blacklist).values
+        # GC 拟合只用"数据质量 ok 且不属于不稳定基因"的基因（避免被低覆盖/极端 GC 带偏）
+        fitmask = (flag == 'ok') & ~is_unstable
         if fitmask.sum() > 40:
             r = r - gc_fit(r, gcv, fitmask, a.gc_bins)
             r_gc = r.copy()
@@ -105,19 +113,14 @@ def main():
         else:
             r_gc = r.copy()
 
-        flag = np.full(len(r), 'ok', dtype=object)
-        flag[(cnt[t].values < a.min_count) | (cnt[n].values < a.min_count)] = 'low_count'
-        flag[~np.isfinite(gcv)] = 'no_gc'
-        flag[np.isfinite(gcv) & ((gcv < a.gc_lo) | (gcv > a.gc_hi))] = 'extreme_gc'
-        flag[cnt.gene.isin(blacklist).values] = 'blacklist'
-
         out.append(pd.DataFrame({
             'pair_id': pid, 'tumor_id': t, 'normal_id': n,
             'gene': cnt.gene, 'chr': cnt.chr, 'start': cnt.start, 'end': cnt.end,
             'gc': gcv, 'r': r, 'r_pair_raw': r_pair_raw, 'r_pair_norm': r_pair_norm,
             'r_gc': r_gc, 'tot_ratio': tot_ratio,
             'count_T': cnt[t].values, 'count_N': cnt[n].values,
-            'sd_excess': cnt.gene.map(sde).values, 'flag': flag}))
+            'sd_excess': cnt.gene.map(sde).values, 'flag': flag,
+            'unstable': is_unstable, 'gc_fit_used': fitmask}))
 
     res = pd.concat(out, ignore_index=True)
     res.to_csv(a.out, sep='\t', index=False)

@@ -61,7 +61,8 @@ done
 
 # ---- 资源文件
 for f in resources/panel520.chr.bed resources/gene_gc_capture_hg38.csv \
-         resources/unstable_genes_v2.csv resources/stad_C.tsv; do
+         resources/unstable_genes_v2.csv resources/gene_sd_cohort27.csv \
+         resources/stad_C.tsv; do
   if [[ -f "$HERE/$f" ]]; then echo "[ok] $f"; else echo "[FAIL] 缺 $f"; FAIL=1; fi
 done
 

@@ -33,7 +33,8 @@ mkdir -p "$OUT"
 : > "$OUT/bam_order.tsv"
 printf 'column\tkind\tpair_id\n' >> "$OUT/bam_order.tsv"
 PAIR_LIST=$(mktemp)
-trap 'rm -f "$PAIR_LIST"; rm -rf "$TMPD"' EXIT
+TMPD=""
+trap 'rm -f "$PAIR_LIST"; [[ -n "$TMPD" ]] && rm -rf "$TMPD"' EXIT
 while IFS=$'\t' read -r pid tum nor; do
   [[ -z "${pid:-}" || "$pid" == \#* ]] && continue
   for f in "$tum" "$nor"; do

@@ -1,4 +1,4 @@
-# GC panel CNV：配对样本的基因级拷贝数推断（v0.1）
+# GC panel CNV：配对样本的基因级拷贝数推断（v0.1.3）
 
 从**配对肿瘤/正常 panel 测序**估计**每个基因的拷贝数状态及其不确定性**，并用独立的湿实验（IHC、FISH、ddPCR）验证特定基因的表现。
 
@@ -14,7 +14,31 @@
 | **同一套结果，有先验 / 无先验** | 先验把结论改变了多少 |
 | **纯度估计 + 区间** | 这个样本的肿瘤纯度（BAF 估，不用深度） |
 | **纯度敏感性** | 纯度不确定时，CN 结论会不会变 |
-| **初筛阴阳性** | 不依赖 CN 模型的信号强弱视角 |
+
+---
+
+## 0.1 v0.1.1 相对 v0.1 改了什么
+
+| # | 问题 | 改动 |
+|---|---|---|
+| 1 | **D 把不可靠基因整行删掉**（违反"测不准就给宽结果"） | 改为**全部保留**，`flag != ok` 的基因 σ 放大到 `unreliable_sigma`，标 `call_status=low_confidence`，不进汇总 |
+| 2 | **σ 用队列跨样本 sd，把真实 CNV 当噪声** | 改为 **Poisson 计数噪声**：`σ = max(sqrt(1/T+1/N)/ln2, sigma_floor)`。实测 MTAP 在 27 例里跨样本 sd=0.446（因为它真的缺失），用旧的会抹平信号 |
+| 3 | **黑名单把 CDKN2A/2B 吞掉** | `unstable` 从 `flag` 里拆出，**只用于 A 的 GC 拟合**，不再影响 CN 判定 |
+| 4 | **GC 拟合被低覆盖基因污染** | 拟合只用 `flag==ok 且非 unstable` 的基因。实测 `low_count` 基因的 r 均值 **+2.58**（vs ok 的 −0.15），旧拟合被严重带偏 |
+| 5 | **B 模块价值有限、且其 σ 与 D 语义冲突** | **整个 B 模块删除**（v0.1.3），避免误解 |
+| 6 | **C 把 LOH 峰钉死在 ρ/2**（只对 2/0 成立） | 改为 **c_loh ∈ {1,2,3} 三种假设并列输出**，默认 c=2，并给出 `rho_c1/rho_c2/rho_c3` |
+| 7 | **C 只交替一轮、CI 固定 π** | 改为 **3 轮交替**；CI 剖面**每个网格点重新优化 π** |
+| 8 | **相邻基因被强制同状态**（gap=0 → pc=1e-4） | 新增 `--min-pc`（默认 1e-2），允许 focal 事件 |
+| 9 | **L0 未标定** | 新增 `<pair>.l0_sensitivity.tsv`，扫 L0 = 1e6 / 5e6 / 2e7 |
+| 10 | **CN 上限 0..6 没写进限制** | 写进 §8 限制清单 |
+| 11 | **sd_excess 定义未文档化** | 见 §4.4，并说明它只用于 GC 拟合 |
+| 12 | **表 3 的 ρ 网格用了 0.01 宽的条件 CI**（假稳健） | 改用 `{rho_c1, rho_baf, rho_c3}`，加 `rho_source`；表 2 加 5 列有效范围 |
+| 13 | **表 2 没输出有效范围**（正文说 25 倍，表里给 0.01） | 表 2 新增 `rho_lo_eff/hi_eff/width/uncertainty/loh_peak_dev`；旧列改名 `rho_ci_*_c2` |
+| 14 | **C 在全样本位点不足/空输入时崩溃** | 补齐 `too_few_sites` 字段；空输入强制数值化并给友好提示；schema 恒定 18 列 |
+| 15 | **旧格式 rho 表会静默退回单点 ρ、rho_source 为空** | 退回固定网格并打警告；`rho_source` 标 `grid` |
+| 16 | **边界路径仍会把"假窄区间"带回来** | fallback 给 `width=0.4, unc=wide`；缺 `lo_eff` 时重建或置 NaN，不回落到 0.01 CI |
+
+**唯一没改的：CN 状态空间仍是 0..6。** 扩增侧（如 11q13）会饱和，见 §8。
 
 ---
 
@@ -196,6 +220,41 @@ r_g = log2( 肿瘤在该基因的深度占比 / 正常在该基因的深度占�
 **因此本流程输出概率与累积概率（P(CN≤1)、P(CN≥3)），而不是只给一个整数。**
 **要得到真正的绝对 CN，必须有外部锚**：独立倍性估计、全基因组数据、二倍体参考区、或 FISH/ddPCR。
 
+### 3.4 ρ 与 LOH 状态是**精确退化**的（重要）
+
+C 模块的 BAF 混合模型里，LOH 成分的位置取决于 LOH 后的总拷贝数 c：
+
+```
+d(c, ρ) = |BAF − 0.5| = c·ρ / [2(2 + ρ(c − 2))]
+   c=1 → ρ/(2(2−ρ))      c=2 → ρ/2（拷贝中性）      c=3 → 3ρ/(2(2+ρ))
+```
+
+**反解 ρ：给定峰位置 d，`ρ = 4d / [c − 2d(c−2)]`。**
+
+也就是说：**数据只能确定峰位置 d，不能同时确定 (c, ρ)。**
+(c, ρ) 落在同一条曲线上，**三个拟合的似然完全相同**（实测 Δnegll ≤ 0.03，多数 1e-6 量级）。
+
+**27 例实测：**
+
+| 假设 | ρ 中位 | Δnegll |
+|---|---|---|
+| c = 1 | 0.555 | ~1e-6 |
+| **c = 2（默认）** | **0.384** | — |
+| c = 3 | 0.294 | ~1e-6 |
+
+> ⚠️ **这不是"三种假设各自的支持度"，而是同一个解的三种重参数化。**
+> 所以 `rho_c1/rho_c2/rho_c3` 不能当作"ρ 的置信区间"来读。
+> 真正被数据确定的是 `loh_peak_dev`（峰位置 d）；`rho_baf` 是"在 c=2 假设下"的 ρ。
+
+**要真正拆开 (ρ, c)，必须同时用深度**（深度给 C、BAF 给 M），那是另一条线（v0.2）。
+
+**因此表 3 的 ρ 网格用的是 `{rho_c1, rho_baf, rho_c3}`，不是 C 的统计 CI。**
+统计 CI 只有 0.01 宽（条件在 c=2 下），而 (ρ,c) 退化跨度是 **0.25**（25 倍）——
+用 CI 做网格会给出"很稳"的假象。表 3 的 `rho_source` 列标明这一行是哪个假设。
+
+`rho_estimate.tsv` 另给 `rho_lo_eff / rho_hi_eff / rho_width / rho_uncertainty`：
+有效范围 = c 退化跨度 ∪ 条件 CI，分级 `narrow`(<0.10) / `moderate` / `wide`(≥0.25)。
+
 ---
 
 ## 4. 输入格式
@@ -230,11 +289,51 @@ PIK3CD,0.5781
 
 **注意**：GC 必须来自**捕获区间**的序列，不是整基因体。
 
-### 4.4 不稳定基因（`resources/unstable_genes_v2.csv`）
+### 4.4 不稳定基因 / 队列 sd（`resources/gene_sd_cohort*.csv`）
+
+| 文件 | 来源 | 用途 |
+|---|---|---|
+| `unstable_genes_v2.csv` | 13 对 panel | 旧表，含 `sd_obs / sd_excess / UNSTABLE` |
+| `gene_sd_cohort27.csv` | **27 例 WES**（v0.1.1 新增） | 新表，同上 |
 
 ```
-gene,UNSTABLE,sd_excess
-CDKN2A,True,0.21
+gene,sd_obs,sd_excess,median_count,UNSTABLE
+CDKN2A,0.531,0.422,...
+```
+
+**定义**：`sd_obs` = 该基因在各样本 r 的跨样本标准差；
+`sd_excess = sqrt(max(sd_obs² − σ_meas², 0))`，σ_meas 取 0.098。
+
+**⚠️ 重要：这张表只用于 A 的 GC 曲线拟合排除，不进入 CN 推断。**
+
+原因：跨样本 sd 会把**真实 CNV** 算成"噪声"。27 例实测：
+
+| 基因 | sd_excess | 真相 |
+|---|---|---|
+| **MTAP** | **0.446** | 部分样本确实缺失 |
+| CDKN2A | 0.531 | 部分样本确实缺失 |
+| CDKN2B | 0.585 | 同上 |
+| ERBB2 | 1.619 | 部分样本确实扩增 |
+
+如果拿它当 σ，**最想看的基因反而会被抹平**。所以 v0.1.1 起 σ 改用 Poisson 计数噪声（见 §5.5）。
+
+**多队列的用法**：
+- **多个样本一起分析** → 用这批样本自己的 `sd_obs` 重算一张表（脚本见 §4.4.1）；
+- **单样本分析** → 队列 sd 无法估计，但 **σ 不受影响**（Poisson 只用该样本自己的计数），只需沿用任意一张 `UNSTABLE` 表做 GC 拟合排除。
+
+#### 4.4.1 重算一张队列 sd 表
+
+```bash
+python3 - <<'EOF'
+import pandas as pd, numpy as np
+r = pd.read_csv('outputs/A/r_matrix.tsv', sep='\t')
+r = r[r.flag == 'ok']
+g = r.groupby('gene').r.agg(std='std', count='count')
+g['sd_obs'] = g['std']
+g['sd_excess'] = np.sqrt(np.maximum(g.sd_obs**2 - 0.098**2, 0))
+g['UNSTABLE'] = g.sd_excess > 0.318
+g[['sd_obs','sd_excess','UNSTABLE']].reset_index().to_csv('my_cohort_sd.csv', index=False)
+EOF
 ```
 
 ### 4.5 STAD 先验（`resources/stad_C.tsv`）
@@ -263,15 +362,15 @@ Chromosome,Position,Ref,Alt,File1R,File1A,File1E,File1D,File2R,File2A,File2E,Fil
 │   ├── counts.tsv            原始计数（chr start end gene + 每 BAM 一列）
 │   ├── bam_order.tsv         列顺序说明
 │   └── r_matrix.tsv          相对剂量长表（见 5.1）
-├── B/
-│   └── screening.tsv         初筛（见 5.2）
+
 ├── C/                        （仅当提供 pileup）
-│   ├── baf_sites.tsv         杂合位点（见 5.3）
-│   └── rho_estimate.tsv      纯度估计（见 5.4）
+│   ├── baf_sites.tsv         杂合位点（见 5.2）
+│   └── rho_estimate.tsv      纯度估计（见 5.3）
 └── D/
-    ├── <pair>.cn_probabilities.csv   ★ 表 1（见 5.5）
-    ├── <pair>.rho_sensitivity.csv    ★ 表 3（见 5.6）
-    └── sample_summary.tsv            ★ 表 2（见 5.7）
+    ├── <pair>.cn_probabilities.csv   ★ 表 1（见 5.4）
+    ├── <pair>.rho_sensitivity.csv    ★ 表 3（见 5.5）
+    ├── <pair>.l0_sensitivity.tsv     L0 平滑强度敏感性
+    └── sample_summary.tsv            ★ 表 2（见 5.6）
 ```
 
 ### 5.1 `r_matrix.tsv`
@@ -286,71 +385,96 @@ Chromosome,Position,Ref,Alt,File1R,File1A,File1E,File1D,File2R,File2A,File2E,Fil
 | `r_gc` | GC 校正后、最终中心化前 |
 | `tot_ratio` | log2(T总/N总)，被归一化消掉的全局剂量（审计用） |
 | `count_T`, `count_N` | 原始 reads |
-| `sd_excess` | 该基因的经验离散度 |
-| `flag` | `ok` / `low_count` / `no_gc` / `extreme_gc` / `blacklist` |
+| `sd_excess` | 该基因的队列级离散度（**只用于 GC 拟合排除，不进入 CN 推断**） |
+| `unstable` | 是否属于不稳定基因（同上） |
+| `gc_fit_used` | 是否参与了 GC 曲线拟合 |
+| `flag` | `ok` / `low_count` / `no_gc` / `extreme_gc`（**v0.1.2 起不再有 `blacklist`**） |
 
-### 5.2 `screening.tsv`
-
-| 列 | 含义 |
-|---|---|
-| `r`, `sigma`, `z`, `p`, `q` | 信号与显著性（BH 校正） |
-| `call` | `LOSS` / `GAIN` / `NEUTRAL` / `INDET_*` |
-| `reliability` | `precise`（σ≤0.15）/ `loose` |
-| `detect_limit` | 3σ，该基因的检测下限 |
-
-**B 不依赖 CN 模型，也不含先验。** 只给"信号够不够强"的视角。
-
-### 5.3 `baf_sites.tsv`
+### 5.2 `baf_sites.tsv`
 
 无表头六列：`gene, chrom, pos, tumor_baf, tumor_depth, sample`
 
-### 5.4 `rho_estimate.tsv`
+### 5.3 `rho_estimate.tsv`
 
 | 列 | 含义 |
 |---|---|
 | `pair_id`, `n_sites` | 配对与杂合位点数 |
-| **`rho_baf`** | **只用 BAF 的纯度估计** |
-| `rho_ci_lo`, `rho_ci_hi` | 剖面似然区间（ΔlogL<2） |
+| **`rho_baf`** | **只用 BAF 的纯度估计（条件在 c=2 下）** |
+| `rho_ci_lo`, `rho_ci_hi` | 剖面似然区间（ΔlogL<2，**条件在 c=2 下**） |
+| **`loh_peak_dev`** | **真正被数据确定的量：LOH 峰位置 d** |
 | `frac_LOH` | 估计的 LOH 位点比例 |
+| `c_loh` | 主估计用的 LOH 拷贝数（默认 2） |
+| `rho_c1`, `rho_c2`, `rho_c3` | c=1/2/3 下的 ρ（**同一解的重参数化，不是三种支持度**） |
+| `n_outside_grid` | 落在网格外的点数（诊断用） |
 | `status` | `ok` / `too_few_sites` / `fit_failed` |
 
 **这是模型估计，不是真值。**
 
-### 5.5 ★ 表 1：`<pair>.cn_probabilities.csv`
+### 5.4 ★ 表 1：`<pair>.cn_probabilities.csv`
 
 **每行一个基因**，在参考纯度 `rho_used` 下：
 
 | 列组 | 含义 |
 |---|---|
-| `pair_id, gene, chr, start, end, gc, r, sigma, flag` | 基因信息 |
+| `pair_id, gene, chr, start, end, gc, r` | 基因信息 |
+| `count_T`, `count_N` | 原始 reads（σ 由它们算出） |
+| `sigma` | **Poisson 噪声** `max(sqrt(1/T+1/N)/ln2, sigma_floor)` |
+| `flag` | `ok` / `low_count` / `no_gc` / `extreme_gc` |
+| `unstable` | 是否属于不稳定基因（只影响 A 的 GC 拟合） |
+| `usable` | 是否可判读（`flag=='ok'`） |
+| `call_status` | `callable` / `low_confidence` |
+| **`z_gc`** | **模型无关量**：相对"同 GC 基因中位数"的稳健偏离（MAD 归一化） |
+| `n_gc_controls` | 该基因的 GC 匹配对照数（<30 时 `z_gc` 为空） |
+| `detect_limit` | `3σ`，该基因的检测下限 |
 | `rho_used`, `c_med_used` | 本次用的纯度与基线 |
 | **`none_P0` … `none_P6`** | **无先验**时 CN=0..6 的概率 |
 | `none_MAP`, `none_P_le1`, `none_P_ge3` | 无先验的 MAP 与累积概率 |
 | **`stad_P0` … `stad_P6`** | **有先验（TCGA-STAD）**时 CN=0..6 的概率 |
 | `stad_MAP`, `stad_P_le1`, `stad_P_ge3` | 有先验的 MAP 与累积概率 |
-| `prior_MAP_changed` | 两种先验下 MAP 是否不同 |
+| `prior_MAP_changed` | 两种先验下 MAP 是否不同（**1/0，不可判读为空**；v0.1.2 起由 True/False 改为 1/0） |
+| **`LOH_call`** | **`LOH` / `balanced` / `ambiguous` / `no_data`**（来自 C 的每基因 BAF） |
+| `LOH_frac` | 该基因位点属于 LOH 成分的平均后验概率 |
+| `LOH_n_het` | 该基因的杂合位点数 |
 
-### 5.6 ★ 表 3：`<pair>.rho_sensitivity.csv`
+**✅ `LOH_call` 对 (ρ,c) 退化几乎免疫**：实测 c=1 与 c=2 的 `loh_frac` 最大差 **0.00004–0.0034**，
+c=3 最大差 **0.035**。所以即使 ρ 不可识别，**这一列是可信任的**（它只依赖 LOH 峰位置 d）。
 
-长表，**每行 = 一个基因 × 一个先验 × 一个纯度**：
+**⚠️ `LOH_call` 对 CN0 天然无信息。** 纯合缺失时肿瘤不贡献 reads，观测 BAF 全来自正常细胞
+→ 恒为 0.5 → `balanced`。所以 `LOH_call` 只能与 **CN1 / CN3+** 交叉验证，
+**不能用来确认或排除 CN0**（例：PT19 是 CN0，但 `LOH_call=balanced`，两者不矛盾）。
+
+### 5.5 ★ 表 3：`<pair>.rho_sensitivity.csv`
+
+长表，**每行 = 一个基因 × 一个先验 × 一个 ρ 情景**：
 
 | 列 | 含义 |
 |---|---|
 | `pair_id`, `gene`, `prior`, `rho` | 情景标识 |
-| `CN_MAP` | 该情景下最可能的 CN |
+| **`rho_source`** | **`c=1` / `c=2` / `c=3`**（这一行假设的 LOH 拷贝数） |
+| `CN_MAP` | 该情景下最可能的 CN（不可判读为空） |
 | `P_le1`, `P_ge3` | 累积概率 |
+| `call_status` | `callable` / `low_confidence` |
 
-**用途：看"纯度不确定时结论会不会变"。** 同一基因在 `rho` 上 `CN_MAP` 是否一致，就是它的稳健性。
+**ρ 网格 = `{rho_c1, rho_baf, rho_c3}`**，覆盖 (ρ,c) 退化跨度（不是 0.01 宽的条件 CI）。
 
-### 5.7 ★ 表 2：`sample_summary.tsv`
+**用途：看"ρ 不确定时结论会不会变"。** 同一基因在三个 `rho_source` 上 `CN_MAP` 是否一致，
+就是它对 (ρ,c) 假设的稳健性。
+
+### 5.6 ★ 表 2：`sample_summary.tsv`
 
 **每行一个配对样本**：
 
 | 列 | 含义 |
 |---|---|
 | `pair_id`, `tumor_id`, `normal_id` | 标识 |
-| `n_genes`, `n_baf_sites` | 可用基因数、杂合位点数 |
-| **`rho_est`, `rho_ci_lo`, `rho_ci_hi`, `frac_LOH`** | **纯度估计与区间** |
+| `n_genes`, **`n_callable`**, `n_baf_sites` | 总基因数、可判读基因数、杂合位点数 |
+| `c_loh`, `rho_c1`, `rho_c2`, `rho_c3` | LOH 假设与三种重参数化（见 §3.4） |
+| **`rho_est`** | **纯度点估计（条件在 c=2 下）** |
+| `rho_ci_lo_c2`, `rho_ci_hi_c2` | **条件在 c=2 下的统计 CI（宽约 0.01，别单独用）** |
+| **`rho_lo_eff`, `rho_hi_eff`, `rho_width`** | **有效范围 = (ρ,c) 退化跨度 ∪ 条件 CI（宽约 0.25）** |
+| `rho_uncertainty` | 分级（`narrow`<0.10 / `moderate` / `wide`≥0.25）——**阈值是人为的，以 `rho_width` 数值为准** |
+| **`loh_peak_dev`** | **真正被数据确定的量：LOH 峰位置 d** |
+| `frac_LOH` | LOH 位点比例 |
 | `rho_source` | `C_purity`（BAF 估计）/ `fallback_grid`（固定网格） |
 | `rho_grid` | 本次实际用的纯度取值 |
 | `c_med` | 参考基线 |
@@ -362,7 +486,7 @@ Chromosome,Position,Ref,Alt,File1R,File1A,File1E,File1D,File2R,File2A,File2E,Fil
 
 ## 6. 使用
 
-### 6.1 最简（无 pileup，只跑 A/B/D）
+### 6.1 最简（无 pileup，只跑 A/C/D）
 
 ```bash
 ./run_all.sh --pairs /path/to/pairs.tsv --out outputs
@@ -421,8 +545,6 @@ python3 D_cn/infer_cn.py \
 |---|---|---|
 | `A.min_count` | 200 | 肿瘤或正常任一边 reads 下限 |
 | `A.gc_lo/gc_hi` | 0.30/0.68 | 极端 GC 判定 |
-| `B.sigma_floor` | 0.098 | 单病人噪声底 |
-| `B.z_floor` | 3.0 | 初筛最小 z |
 | `C.baf_min_depth` | 20 | BAF 位点深度下限 |
 | `D.cn_states` | 0..6 | CN 状态空间 |
 | `D.hmm_L0` | 5e6 | 基因间距离尺度 |
@@ -436,24 +558,96 @@ python3 D_cn/infer_cn.py \
 1. **绝对 CN 不可从当前数据完全恢复**：全局剂量在归一化时丢失，且 `tot_ratio` 被文库大小污染（与 FACETS ploidy 相关仅 −0.16）。
 2. **CN0 与 CN1 在深度上不可分**：小基因（如 MTAP，135 kb）尤其明显。
 3. **先验会显著改变结论**：低纯度时先验可改变 40%+ 的基因判读；纯度正确时约 9%。
-4. **B 模块的 z 不是检验统计量**：它是相对同 GC 基因的偏离分数，对照集本身含 CNV。
+4. **本版本没有 B 模块**（v0.1.2 删除）。"不依赖 CN 模型"的信号用表 1 的 **`z_gc`** 列
+   （相对同 GC 基因中位数的稳健偏离），它不依赖 ρ / 先验 / `c_med` 三个假设。
 5. **IHC 是蛋白证据，不是 DNA CN 真值**。用 IHC 验证 DNA CN 时必须把"蛋白终点"和"DNA 终点"分开。
 6. **本工具不宣称优于任何其他方法**。FACETS 等只能作为方法间比较，不是真值。
 7. **正常样本被肿瘤污染**（癌旁）会系统性地把缺失"变轻"，且不会报错。
+8. **CN 状态空间硬上限是 0..6。** 扩增侧会饱和：11q13/CCND1 的 r≈2.96 按 ρ 反算需要 CN 40–56，模型只能给 6。**缺失侧不受影响。**
+9. **ρ 与 LOH 状态 c 退化**（见 §3.4）：同一批数据只改 c，ρ 中位可从 0.555 变到 0.294。
+10. **BAF 的 LOH 判定需要足够杂合位点**：每基因 ≥3 个才出 `LOH_call`，否则 `no_data`（27 例里约 44% 的**基因-样本对**是 `no_data`；**MTAP 本身**是 7/27 例）。
 
 ---
 
-## 9. 复现性
+## 8.1 判定终点与验证金标准（重要）
 
-v0.1 在 27 对 WES 上做过完整复现验证：
+**本流程输出的是 CN 概率，不是临床判定。** 如果要给出"缺失/不缺失"的结论，必须单独定义规则，
+并且明确规则是**探索性的**。
 
-| 检查项 | 结果 |
+### 8.1.1 本项目当前采用的定义
+
+| 终点 | 定义 | 证据 |
+|---|---|---|
+| **DNA 终点** | `P(CN=0) ≥ 0.9` → 纯合缺失 | 无独立 DNA 验证 |
+| **蛋白终点** | MTAP IHC 阴性 → 蛋白缺失 | 27 例 IHC |
+
+**金标准（当前这批数据）**：
+
+```
+IHC 3 例"缺失"  → 金标准 CN=0
+其余 24 例"有表达" → 金标准 非CN0（不要求是 CN2）
+```
+
+**理由**：单拷贝（CN1）仍可表达蛋白，所以"有表达"不等于"CN=2"。
+**这是蛋白终点，不是 DNA 终点。**
+
+### 8.1.2 不确定性怎么报
+
+用户要求：**当 `P(CN=0)` 与 `P(CN=1)` 都在 0.5 附近时，不要强行判定，只输出到表里。**
+
+建议的判定分档（`cn_probabilities.csv` 已有全部原料）：
+
+| `P(CN=0)` | 判定 |
 |---|---|
-| r_matrix | 14,040 行，最大绝对差 **0.000e+00** |
-| 可用性 flag | 全同（11,448 ok） |
-| C 模块 ρ | 27/27，最大绝对差 **0.000e+00** |
-| 全基因 CN（11,448 对） | **100.000% 一致** |
-| MTAP CN | 27/27 一致 |
+| ≥ 0.90 | CN0（纯合缺失） |
+| 0.50–0.90 | 倾向 CN0，低置信 |
+| **P(CN=0) 与 P(CN=1) 都在 0.30–0.70** | **ambiguous —— 只报告，不判定** |
+| `P(CN=1)` ≥ 0.90 | CN1（单拷贝） |
+| 其他 | 按 MAP |
+
+### 8.1.3 当前这批 27 例的结果（v0.1.3）
+
+**MTAP 的判定强烈依赖 (ρ,c) 假设**（表 3 的三个 `rho_source`；下表为 `prior=stad`）：
+
+| ρ 假设 | 3 个缺失样本的 CN | 敏感度 | 特异度 | 准确率 | 假阳性 |
+|---|---|---|---|---|---|
+| **c=1** | [1, 0, 0] | **2/3** | **24/24** | 26/27 | — |
+| **c=2（默认）** | [0, 0, 0] | **3/3** | **23/24** | **26/27** | PT04 |
+| **c=3** | [0, 0, 0] | **3/3** | **22/24** | 25/27 | PT04, PT05 |
+
+> **PT19 是最敏感的那个样本**：c=1 时 ρ=0.581 → CN1；c=2 时 ρ=0.409 → CN0。
+> 它恰好落在两个状态的边界上，所以在任何单一 ρ 下的判定都不应被当作定论。
+
+**结论：`CN=0` 规则在当前数据上给 3/3 敏感、23/24 特异（c=2 假设下）；
+换成 c=1 会变成 2/3 + 24/24。这个依赖性必须随结果一起报告。**
+
+**唯一的假阳性是 PT04**：IHC 有表达（H-score 198），但我们给 CN0、FACETS 给 CN1。
+它有 ~35 Mb 的 chr9p 缺失（FACETS segment：cnlr=−1.71, mafR=0.62, tcn=1, lcn=0），
+MTAP 区只有 2 个杂合位点。**这是目前唯一无法用现有数据解决的问题**，建议 FISH/ddPCR 复核。
+
+> **`low_confidence` 行的 `*_MAP` 是空的**（v0.1.2 起）：σ 被放大后 MAP 仍可能看起来很确定，
+> 所以直接不给整数结论，只保留概率列。
+>
+> ⚠️ 3 个阳性 → 敏感度的 95% CI 下界约 **29%**；`CN=0` 阈值是事后选的。
+> **不能声称已校准。**
+
+---
+
+## 9. 复现性与版本间差异
+
+**v0.1.2 不承诺与 v0.1 逐值一致。** 只承诺**主结论一致**。
+
+| 版本 | A 的 ok 数 | GC 拟合 | σ | MTAP `CN=0` 规则 |
+|---|---|---|---|---|
+| v0.1 | 11,448 | 只排除黑名单 | 队列 `sd_excess` | 3/3, 23/24, 26/27 |
+| **v0.1.2** | **11,782** | 排除 low_count/extreme/unstable | **Poisson** | **3/3, 23/24, 26/27** |
+
+**逐值差异来源**：GC 拟合的 mask 变了 → r 的 median|Δ| = **0.021**、max **0.59**、
+11.6% 的行 |Δ|>0.1；全基因 MAP 与 v0.1 相比变了 **13.4%**。
+
+**4 个 CN0 样本（PT04/19/21/25）在所有版本里都没变。**
+
+**同一版本内的可复现性**：27 对在相同输入下重跑，r 与 ρ 的最大绝对差均为 **0.000e+00**。
 
 ---
 
@@ -470,9 +664,12 @@ SPEN      0.4579   0.296     3         0.0000      3         0.0000      False
 表 2（节选）：
 
 ```
-pair_id     rho_est  rho_ci_lo  rho_ci_hi  frac_LOH  none_frac_CN2  stad_frac_CN2  frac_MAP_changed
-RS1824636   0.296    0.29       0.30       0.485     0.351          0.671          0.423
+pair_id     rho_est  rho_ci_lo_c2  rho_ci_hi_c2  rho_lo_eff  rho_hi_eff  rho_width  rho_uncertainty  loh_peak_dev
+RS1824636   0.296    0.29          0.30          0.219       0.457       0.238      moderate         0.148
 ```
+
+> `rho_ci_*_c2` 是条件在 c=2 下的统计区间（宽 0.01）；`rho_lo_eff/hi_eff` 才是**含 (ρ,c) 退化**的有效范围（宽 0.24）。
+> **不要只读 `rho_ci_*_c2`。**
 
 > 最后一列：在这个低纯度样本上，**加先验让 42% 的基因改变了 CN 判读**。
 
@@ -500,7 +697,6 @@ code_261130/
 ├── A_normalize/
 │   ├── count_reads.sh         reads → 每基因计数（支持并行）
 │   └── normalize.py           计数 → 相对剂量 r
-├── B_screen/screen.py         初筛
 ├── C_purity/
 │   ├── extract_baf.sh         pileup → 杂合位点 BAF
 │   └── estimate_rho.py        BAF → 纯度 ρ
@@ -513,6 +709,11 @@ code_261130/
 
 ## 12. 版本
 
-- **v0.1（2026-11-30）**：首版；27 对 WES + 13 对 panel 验证通过
+- **v0.1（2026-11-30）**：首版
+- **v0.1.1（2026-12-01）**：修 12 项（σ→Poisson、GC 拟合、C 的 LOH 状态、L0 敏感性等）
+- **v0.1.2（2026-12-01）**：**删除 B 模块**；修 `sig` 索引 bug；C 改为报告 `loh_peak_dev`；`low_confidence` 不给 MAP
+- **v0.1.3（2026-12-01）**：表 3 网格改用 (ρ,c) 退化跨度（26.7% 判读会变，v0.1.2 仅 1.75%）；
+  表 2 输出有效范围 5 列；`z_gc/n_gc_controls/detect_limit` 进表 1；
+  修 C 的崩溃路径与 schema；旧格式 rho 表退回网格并标 `grid`；边界路径不再产生假窄区间
 - 噪声底 σ=0.098 来自 13 对 panel 数据的分箱 GC 拟合
 - STAD 先验来自 TCGA-STAD 的 CNV 调用

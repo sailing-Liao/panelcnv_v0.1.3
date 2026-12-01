@@ -8,9 +8,9 @@
 输出的变量：
     CFG_PAIRS CFG_OUT CFG_PANEL CFG_GC CFG_UNSTABLE CFG_STAD CFG_PILEUP
     CFG_MINCOUNT CFG_GCLO CFG_GCHI CFG_GCBINS
-    CFG_SIGMA CFG_QTHR CFG_ZFLOOR CFG_RELIABLE CFG_MUTE
+    CFG_MINPC CFG_SIGMA
     CFG_BAFDEPTH CFG_BAFLO CFG_BAFHI CFG_RHOGRID CFG_DLOGL
-    CFG_STATES CFG_L0 CFG_TRANSMAX CFG_FALLBACK CFG_PRIORS
+    CFG_STATES CFG_L0 CFG_TRANSMAX CFG_MINPC CFG_SIGMA CFG_FALLBACK CFG_PRIORS
     CFG_WNONE CFG_WSTAD CFG_CMED
 """
 import sys
@@ -30,7 +30,6 @@ def main():
     cfg = yaml.safe_load(open(sys.argv[1]))
     io = cfg.get('io', {})
     a = cfg.get('A_normalize', {})
-    b = cfg.get('B_screen', {})
     c = cfg.get('C_purity', {})
     d = cfg.get('D_cn', {})
 
@@ -46,11 +45,6 @@ def main():
         'CFG_GCLO': a.get('gc_lo', 0.30),
         'CFG_GCHI': a.get('gc_hi', 0.68),
         'CFG_GCBINS': a.get('gc_bins', 12),
-        'CFG_SIGMA': b.get('sigma_floor', 0.098),
-        'CFG_QTHR': b.get('q_threshold', 0.05),
-        'CFG_ZFLOOR': b.get('z_floor', 3.0),
-        'CFG_RELIABLE': b.get('reliable_sd', 0.15),
-        'CFG_MUTE': b.get('mute_3sigma', 0.45),
         'CFG_BAFDEPTH': c.get('baf_min_depth', 20),
         'CFG_BAFLO': c.get('baf_lo', 0.35),
         'CFG_BAFHI': c.get('baf_hi', 0.65),
@@ -59,11 +53,17 @@ def main():
         'CFG_STATES': ','.join(str(x) for x in d.get('cn_states', list(range(7)))),
         'CFG_L0': d.get('hmm_L0', 5e6),
         'CFG_TRANSMAX': d.get('transition_max', 0.5),
+        'CFG_MINPC': d.get('min_pc', 1e-2),
+        'CFG_ZGCWIN': d.get('zgc_window', 0.03),
+        'CFG_ZGCMIN': d.get('zgc_min_controls', 30),
+        'CFG_SIGMA': d.get('sigma_floor', 0.098),
         'CFG_FALLBACK': ','.join(str(x) for x in d.get('fallback_rho_grid', [0.3, 0.4, 0.5, 0.6, 0.7])),
         'CFG_PRIORS': ','.join(d.get('prior_modes', ['none', 'stad'])),
         'CFG_WNONE': (d.get('prior_weights') or {}).get('none', 1.0),
         'CFG_WSTAD': (d.get('prior_weights') or {}).get('stad', 1.0),
         'CFG_CMED': d.get('c_med', 2.0),
+        'CFG_UNREL': d.get('unreliable_sigma', 0.45),
+        'CFG_L0LIST': ','.join(str(x) for x in d.get('l0_sensitivity', [])),
     }
     for k, v in out.items():
         print(f'{k}={q(v)}')

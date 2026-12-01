@@ -38,14 +38,6 @@ A_normalize:
   gc_hi: 0.68               # 极端 GC 上限
   gc_bins: 12               # GC 校正的分箱数
 
-# ---------- B 模块：初筛 ----------
-B_screen:
-  sigma_floor: 0.098        # 单病人噪声底（分箱 GC 拟合后标定）
-  q_threshold: 0.05         # 后验错误率阈值
-  z_floor: 3.0              # 最小 z 值
-  reliable_sd: 0.15         # sigma 超过它 → reliability = loose
-  mute_3sigma: 0.45         # 3σ 超过它 → 不可判读
-
 # ---------- C 模块：纯度 ----------
 C_purity:
   baf_min_depth: 20         # 正常/肿瘤最小深度
@@ -59,7 +51,11 @@ D_cn:
   cn_states: [0, 1, 2, 3, 4, 5, 6]
   hmm_L0: 5000000           # 基因间距离尺度（bp）
   transition_max: 0.5       # 转移概率上限
-  em_maxiter: 10
+  min_pc: 0.01              # 相邻基因的最小状态切换概率（防 focal 事件被抹掉）
+  # 模型无关量 z_gc（相对同 GC 基因的稳健偏离）
+  zgc_window: 0.03
+  zgc_min_controls: 30
+  sigma_floor: 0.098        # Poisson σ 的下限（单病人噪声底）
 
   # 如果 C 没跑（或没提供 pileup），用这个 ρ 网格
   fallback_rho_grid: [0.30, 0.40, 0.50, 0.60, 0.70]
@@ -73,6 +69,12 @@ D_cn:
   prior_weights:
     none: 1.0
     stad: 1.0
+
+  # 不可靠基因（flag != ok）的 σ 下限：保留它们，但结果会很弥散
+  unreliable_sigma: 0.45
+
+  # L0 敏感性扫描（留空=不出这张表）
+  l0_sensitivity: [1000000, 5000000, 20000000]
 
   # 参考基线参数 C_med（中位基因的 CN）
   #   2.0 = 假设中位基因是二倍体（默认，等价于旧版 mu = log2(1+ρ(C-2)/2)）

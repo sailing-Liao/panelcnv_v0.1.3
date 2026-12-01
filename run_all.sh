@@ -15,10 +15,10 @@
 #
 # 产物（<out>/）
 #   A/counts.tsv, A/bam_order.tsv, A/r_matrix.tsv
-#   B/screening.tsv
-#   C/baf_sites.tsv, C/rho_estimate.tsv           （仅当提供 pileup）
+#   C/baf_sites.tsv, C/rho_estimate.tsv, C/gene_baf.tsv   （仅当提供 pileup）
 #   D/<pair>.cn_probabilities.csv                 ← 表 1（每基因 CN 概率）
-#   D/<pair>.rho_sensitivity.csv                  ← 表 3（纯度敏感性）
+#   D/<pair>.rho_sensitivity.csv                  ← 表 3（ρ 敏感性，含 rho_source）
+#   D/<pair>.l0_sensitivity.tsv                   L0 平滑强度敏感性
 #   D/sample_summary.tsv                          ← 表 2（每样本汇总）
 # ============================================================================
 set -euo pipefail
@@ -58,6 +58,8 @@ else
   CFG_STATES="0,1,2,3,4,5,6"; CFG_L0=5000000; CFG_TRANSMAX=0.5
   CFG_FALLBACK="0.3,0.4,0.5,0.6,0.7"; CFG_PRIORS="none,stad"
   CFG_WNONE=1.0; CFG_WSTAD=1.0; CFG_CMED=2.0
+  CFG_UNREL=0.45; CFG_L0LIST=""; CFG_MINPC=0.01; CFG_SIGMA=0.098
+  CFG_ZGCWIN=0.03; CFG_ZGCMIN=30
 fi
 
 # 相对路径按仓库根目录解析
@@ -75,7 +77,7 @@ RHO=${CLI_RHO:-}
 
 [[ -z "$PAIRS" || ! -f "$PAIRS" ]] && { echo "配对表不存在: '$PAIRS'（用 --pairs 指定）" >&2; exit 2; }
 [[ -z "$OUT" ]] && { echo "必须给 --out" >&2; exit 2; }
-mkdir -p "$OUT"/{A,B,C,D}
+mkdir -p "$OUT"/{A,C,D}
 
 IFS=',' read -r GRID_LO GRID_HI GRID_STEP <<< "$CFG_RHOGRID"
 
@@ -91,14 +93,6 @@ bash "$HERE/A_normalize/count_reads.sh" --pairs "$PAIRS" --bed "$PANEL" --out "$
     --unstable "$UNSTABLE" \
     --out      "$OUT/A/r_matrix.tsv" \
     --min-count "$CFG_MINCOUNT" --gc-lo "$CFG_GCLO" --gc-hi "$CFG_GCHI" --gc-bins "$CFG_GCBINS"
-
-# ---------------- B ----------------
-echo "==================== B 初筛 ===================="
-"$PY" "$HERE/B_screen/screen.py" \
-    --r   "$OUT/A/r_matrix.tsv" \
-    --out "$OUT/B/screening.tsv" \
-    --sigma-floor "$CFG_SIGMA" --q-threshold "$CFG_QTHR" --z-floor "$CFG_ZFLOOR" \
-    --reliable-sd "$CFG_RELIABLE" --mute-3sigma "$CFG_MUTE"
 
 # ---------------- C ----------------
 if [[ -n "$PILEUP_DIR" ]]; then
@@ -116,7 +110,8 @@ if [[ -n "$PILEUP_DIR" ]]; then
   "$PY" "$HERE/C_purity/estimate_rho.py" \
       --sites "$OUT/C/baf_sites.tsv" \
       --out   "$OUT/C/rho_estimate.tsv" \
-      --grid-lo "$GRID_LO" --grid-hi "$GRID_HI" --grid-step "$GRID_STEP" --dlogl "$CFG_DLOGL"
+      --grid-lo "$GRID_LO" --grid-hi "$GRID_HI" --grid-step "$GRID_STEP" --dlogl "$CFG_DLOGL" \
+      --out-genes "$OUT/C/gene_baf.tsv"
   RHO="$OUT/C/rho_estimate.tsv"
 else
   echo "==================== C 纯度：跳过（未提供 pileup） ===================="
@@ -127,12 +122,17 @@ echo "==================== D 拷贝数 ===================="
 "$PY" "$HERE/D_cn/infer_cn.py" \
     --r          "$OUT/A/r_matrix.tsv" \
     --rho        "${RHO:-}" \
+    --gene-baf   "$OUT/C/gene_baf.tsv" \
     --stad-prior "$STAD" \
     --out-dir    "$OUT/D" \
     --states     "$CFG_STATES" \
     --L0         "$CFG_L0" \
     --trans-max  "$CFG_TRANSMAX" \
+    --min-pc     "$CFG_MINPC" \
+    --zgc-window "$CFG_ZGCWIN" --zgc-min-controls "$CFG_ZGCMIN" \
     --sigma-floor "$CFG_SIGMA" \
+    --unreliable-sigma "$CFG_UNREL" \
+    --L0-list    "$CFG_L0LIST" \
     --c-med      "$CFG_CMED" \
     --fallback-rho-grid "$CFG_FALLBACK" \
     --prior-modes "$CFG_PRIORS" \
