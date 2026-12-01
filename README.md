@@ -72,7 +72,7 @@
 - [ ] `panel.bed`：4 列 `<chr> <start> <end> <gene>`，**染色体命名与 BAM header 一致**
 - [ ] `gene_gc.csv`：覆盖 panel 里**绝大多数**基因（缺失的会被标 `no_gc`）
 - [ ] `unstable_genes.csv`：可选，但建议提供
-- [ ] `stad_C.tsv`：可选（不用先验时可不给）
+- [ ] `stad_C.tsv`：**默认需要**（`prior_modes` 含 `stad`）；不想用先验就把 `prior_modes` 改成 `["none"]` 或传 `--prior-modes none`
 - [ ] 如果跑 C 模块：pileup 文件 `<pileup_dir>/<pair_id>.snp_pileup.gz`，且**染色体命名与 `--baf-bed` 一致**
 
 ### 1.3 染色体命名：一个 panel 要准备三个版本
@@ -258,6 +258,45 @@ d(c, ρ) = |BAF − 0.5| = c·ρ / [2(2 + ρ(c − 2))]
 ---
 
 ## 4. 输入格式
+
+### 4.0 输入总览：我们和 FACETS 的输入**不完全一样**
+
+**先看这张表，这是最容易误解的地方：**
+
+| | **FACETS** | **本流程** |
+|---|---|---|
+| **唯一/主要输入** | **pileup**（snp-pileup 的输出，1 个文件） | **配对 BAM ×2**（A 模块）+ **pileup**（仅 C 模块） |
+| 从哪来 | `snp-pileup <dbSNP.vcf> <out> <normal.bam> <tumor.bam>` | A：`bedtools multicov` 直接数 BAM；C：同上生成 pileup |
+| 深度信息 | 从 pileup 的 `File1R/A/File2R/A` 取 | **从 BAM 直接按 panel 区间精确计数**（不走 pileup） |
+| 等位信息 | 从 pileup 的 BAF 取 | 从 pileup 的 BAF 取（**同一个格式**） |
+| 覆盖范围 | 全基因组/全外显子（按 SNP 分布） | **只算 panel BED 里的基因**（默认 520 个） |
+| 额外需要 | dbSNP VCF | panel BED、每基因 GC、STAD 先验（都已随包） |
+
+**结论：**
+
+- **C 模块和 FACETS 共用同一个 pileup 格式** —— 我们的 `extract_baf.sh` 读的就是 FACETS snp-pileup 的原始输出；
+- **但 A 模块不用 pileup**，它直接从 BAM 数每个 panel 区间的 reads（这样 panel 内计数最准，也不受 SNP 稀疏的影响）；
+- **所以"我们的输入"= FACETS 的输入（pileup）+ BAM + panel BED + 三张资源表。**
+
+**两条运行路径：**
+
+| 路径 | 需要什么 | 能得到什么 |
+|---|---|---|
+| **最小**（不跑 C） | `pairs.tsv`（BAM×2）+ `panel.bed` + GC 表 + sd 表 | A + D（ρ 用 fallback 网格，表 2 标 `rho_source=fallback_grid`） |
+| **完整** | 上面 + **pileup**（或用 `make_pileup.sh` 生成）+ STAD 先验 | A + C + D（有自己的 ρ 估计） |
+
+**流程示意：**
+
+```
+tumor.bam + normal.bam ──A(bedtools multicov)──> r + σ ──┐
+                                                          ├──D──> 表1/2/3
+tumor.bam + normal.bam + dbSNP.vcf                        │
+        └──snp-pileup──> pileup ──C1──> BAF ──C2──> ρ ───┘
+                                    （与 FACETS 共用同一份 pileup）
+                                          STAD 先验 ──────┘
+```
+
+---
 
 ### 4.1 配对表（`pairs_file`）
 
