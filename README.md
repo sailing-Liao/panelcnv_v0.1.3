@@ -776,6 +776,7 @@ RS1824636   TNFRSF14  none   0.29  2       0.0059  0.5566
 ```
 code_261201/                   (= GitHub sailing-Liao/panelcnv_v0.1.3)
 ├── run_all.sh                 一键运行
+├── REPRODUCE.md               ★ 给复现者：数据准备 / 命名 / 验收
 ├── setup.sh                   环境自检 / 一键安装
 ├── environment.yml            conda 环境（推荐）
 ├── requirements.txt           pip 依赖
