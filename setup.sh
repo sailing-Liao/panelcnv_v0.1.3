@@ -51,7 +51,7 @@ sys.exit(1 if bad else 0)
 PY
 
 # ---- 外部工具
-for t in bedtools samtools; do
+for t in bedtools samtools snp-pileup; do
   if command -v "$t" >/dev/null; then
     echo "[ok] $t: $(ver "$t" --version)"
   else

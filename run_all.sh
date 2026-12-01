@@ -16,6 +16,7 @@
 # 产物（<out>/）
 #   A/counts.tsv, A/bam_order.tsv, A/r_matrix.tsv
 #   C/baf_sites.tsv, C/rho_estimate.tsv, C/gene_baf.tsv   （仅当提供 pileup）
+#   （pileup 没有？用 C_purity/make_pileup.sh 从 BAM + SNP VCF 生成）
 #   D/<pair>.cn_probabilities.csv                 ← 表 1（每基因 CN 概率）
 #   D/<pair>.rho_sensitivity.csv                  ← 表 3（ρ 敏感性，含 rho_source）
 #   D/<pair>.l0_sensitivity.tsv                   L0 平滑强度敏感性

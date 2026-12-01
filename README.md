@@ -336,21 +336,71 @@ g[['sd_obs','sd_excess','UNSTABLE']].reset_index().to_csv('my_cohort_sd.csv', in
 EOF
 ```
 
-### 4.5 STAD 先验（`resources/stad_C.tsv`）
+### 4.5 STAD 先验（`resources/stad_C.tsv`）—— **已随包提供**
 
-行 = 基因，列 = TCGA-STAD 样本，值 = 该样本该基因的整数 CN。
-先验由"每基因偏离自身中位数的分布"构造。
+**形状 520 基因 × 214 个 TCGA-STAD 样本**，值是整数 CN（0–362，362 = 高扩增）。
 
-### 4.6 可选：FACETS snp-pileup（`pileup_dir`）
+**构造方式**（`D_cn/infer_cn.py: load_stad_prior`）：
 
-每个 pair 一个文件 `<pileup_dir>/<pair_id>.snp_pileup.gz`，列：
+```
+dev_g,s = C_g,s − median_s(C_·,s)          # 相对该样本中位数
+P_g(CN=c) ∝ count_s(dev_g,s == c−2) + 0.5  # 加 0.5 伪计数后归一化
+```
+
+**所以先验编码的是"偏离本样本中位数的程度"**，与 A 的中位数中心化在同一个坐标系——
+这是设计上的刻意对齐，不是巧合。
+
+**注意**：这是**队列先验**，不是本样本的测量。用 `--prior-modes none` 可完全不使用它。
+
+### 4.6 pileup（C 模块的输入）——**怎么生成**
+
+C 的 BAF 来自 FACETS 的 `snp-pileup`。**本包不附带 pileup 文件**（中间产物，且依赖 dbSNP 版本），
+但提供生成脚本：
+
+```bash
+./C_purity/make_pileup.sh \
+  --pairs pairs.tsv \
+  --vcf   dbSNP_common.hg38.vcf.gz \
+  --out   pileup/ \
+  --jobs  8
+```
+
+产物：`pileup/<pair_id>.snp_pileup.gz`，格式
 
 ```
 Chromosome,Position,Ref,Alt,File1R,File1A,File1E,File1D,File2R,File2A,File2E,File2D
 ```
 
-**约定 File1 = 正常，File2 = 肿瘤。**
-**没有 pileup 也能跑**：C 模块跳过，D 用 `fallback_rho_grid` 的固定纯度网格。
+**约定 File1 = 正常，File2 = 肿瘤**（脚本内部保证了顺序）。
+
+#### 三个必须注意的点
+
+| 点 | 说明 |
+|---|---|
+| **① VCF 的染色体命名必须与 BAM 一致** | `chr1` vs `NC_000001.11` 不匹配 → **0 个位点，且不报错** |
+| **② SNP 密度决定 C 的质量** | 实测：exac 子集（5.8 万位点）→ 184 个杂合位点；dbSNP common → 878 个。**位点越多，ρ 越稳** |
+| **③ 两种 profile** | `ours`（`-A -d 4000 -P 50 -q 0 -Q 0`，27 例验证用的设置）/ `clean`（`-q 20 -Q 20 -d 1000`，一般推荐）。**逐值复现必须用 `ours`** |
+
+**没有 pileup 也能跑**：C 模块跳过，D 用 `fallback_rho_grid` 的固定纯度网格（表 2 会标 `rho_source=fallback_grid`）。
+
+---
+
+## 4.7 这个包是否自包含？
+
+| 内容 | 在仓库里？ | 备注 |
+|---|---|---|
+| 全部代码（A/C/D + run_all + setup） | ✅ | |
+| panel BED ×3（chr / NC_ / bare） | ✅ | 同一套 520 基因 |
+| 每基因 GC | ✅ | |
+| **TCGA-STAD 先验（520×214）** | ✅ | `resources/stad_C.tsv` |
+| 队列 sd 表（13 对 / 27 例） | ✅ | 只用于 GC 拟合排除 |
+| conda 环境 / Dockerfile | ✅ | |
+| **BAM / FASTQ** | ❌ | 需自备（未去标识化的原始数据） |
+| **SNP VCF（dbSNP / gnomAD）** | ❌ | 需自备，见 §4.6 |
+| **pileup** | ⚠️ | 可用 `make_pileup.sh` 生成 |
+
+**所以：`git clone` 后，只要有 BAM + SNP VCF，就能跑出我们的结果。**
+A/C/D 全部确定性（无随机数），同一输入 + 同一环境 → 逐值一致。
 
 ---
 
@@ -685,7 +735,7 @@ RS1824636   TNFRSF14  none   0.29  2       0.0059  0.5566
 ## 11. 目录结构
 
 ```
-code_261130/
+code_261201/                   (= GitHub sailing-Liao/panelcnv_v0.1.3)
 ├── run_all.sh                 一键运行
 ├── setup.sh                   环境自检 / 一键安装
 ├── environment.yml            conda 环境（推荐）
@@ -698,10 +748,16 @@ code_261130/
 │   ├── count_reads.sh         reads → 每基因计数（支持并行）
 │   └── normalize.py           计数 → 相对剂量 r
 ├── C_purity/
-│   ├── extract_baf.sh         pileup → 杂合位点 BAF
-│   └── estimate_rho.py        BAF → 纯度 ρ
+│   ├── make_pileup.sh         BAM + SNP VCF → pileup（C0）
+│   ├── extract_baf.sh         pileup → 杂合位点 BAF（C1）
+│   └── estimate_rho.py        BAF → 纯度 ρ（C2）
 ├── D_cn/infer_cn.py           CN 推断（三张表）
-├── resources/                 panel / GC / 黑名单 / STAD 先验
+├── resources/
+│   ├── panel520.{chr,NC,bare}.bed   同一套 520 基因的三种命名
+│   ├── gene_gc_capture_hg38.csv     每基因捕获 GC
+│   ├── stad_C.tsv                   TCGA-STAD 先验（520×214）
+│   ├── unstable_genes_v2.csv        13 对队列的 sd 表
+│   └── gene_sd_cohort27.csv         27 例队列的 sd 表
 └── examples/pairs.tsv         配对表模板
 ```
 

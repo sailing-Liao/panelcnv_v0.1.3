@@ -16,9 +16,10 @@ dependencies:
   - scipy=1.17.*
   - pandas=3.1.*
   - pyyaml=6.0.*
-  # 命令行工具（A 模块与 BAF 提取）
-  - bedtools=2.31.*
-  - samtools=1.24.*
+  # 命令行工具
+  - bedtools=2.31.*        # A 模块计数
+  - samtools=1.24.*        # .bai 检查
+  - snp-pileup=0.6.2       # C 模块的 pileup 生成（bioconda）
   - pip
   - pip:
       - pytest>=7.0
